@@ -1,0 +1,567 @@
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+A + B) Vypnutie rozhraní, hostname, heslo [ EACH SWITCH! TOTO JE IBA DLS1]
+
+
+en							hostname DLS1
+conf t							enable secret class		
+interface range fa0/1-24				line console 0    #zvykol mať vysvetene na tv
+ shutdown						no exec-timeout
+exit							logging synchronous
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+C-1) L3 EtherChannel (LACP) medzi DLS1 a DLS2 
+! Zadanie: L3 EtherChannel cez LACP, DLS1 dostane 10.12.12.1/30 "no switchport" zmení porty z L2 na L3 mód (potrebné pre routed port-channel)
+
+DLS1 switch:					!!! To iste potom aj na DLS2!!!!
+
+interface range fa0/11-12
+ no switchport
+ channel-group 12 mode active    		!!!LACP active = iniciatívny koniec spojenia!!!
+ no shutdown
+exit
+
+!!! Nastavíme IP adresu na samotnú Port-Channel virtuálnu linku!!!
+interface port-channel 12
+ no switchport
+ ip address 10.12.12.1 255.255.255.252 		!!!! NA DLS2 je ip 10.12.12.2 255.255.255.252!!!
+ no shutdown
+exit
+--------------------------------------------------------------------------------------------------------------------------------------------
+C-2) L2 EtherChannel smerom na ALS1 (LACP, Po1) 
+! Zadanie: fa0/7-8 používajú LACP → mode active dot1q encapsulation je nutná na 3560 switchoch pred trunk modom
+
+DLS1 SWITCH:
+
+interface range fa0/7-8
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk native vlan 800
+ channel-group 1 mode active
+ no shutdown
+exit
+
+interface port-channel 1
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk native vlan 800
+ no shutdown
+exit
+
+-------------------
+ALS1 SWTICH:
+
+interface range fa0/7-8
+ ! Tu príkaz 'encapsulation dot1q' vynecháš (2960 ho nepozná)
+ switchport mode trunk
+ switchport trunk native vlan 800
+ channel-group 1 mode active
+ no shutdown
+exit
+
+interface port-channel 1
+ switchport mode trunk
+ switchport trunk native vlan 800
+--------------------------------------------------------------------------------------------------------------------------------------------
+C-3) L2 EtherChannel smerom na ALS2 (PAgP, Po4) 
+! Zadanie: fa0/9-10 používajú PAgP → mode desirable
+
+DLS1 SWTICH:
+
+interface range fa0/9-10
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk native vlan 800
+ channel-group 4 mode desirable     ! PAgP desirable = iniciatívny
+ no shutdown
+exit
+
+interface port-channel 4
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk native vlan 800
+ no shutdown
+exit
+-------------------
+ALS2 SWICH:
+! NA ALS2 (druhá strana Po4)
+
+interface range fa0/9-10
+ switchport mode trunk
+ switchport trunk native vlan 800
+ channel-group 4 mode desirable
+ no shutdown
+exit
+
+interface port-channel 4
+ switchport mode trunk
+ switchport trunk native vlan 800
+--------------------------------------------------------------------------------------------------------------------------------------------
+C-4) nič sa nerobi ideš dalej
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+D) VTP – DLS1 ako Primary Server – 
+
+DLS1(config)# vtp version 3
+DLS1(config)# vtp domain SWITCHSBA
+DLS1(config)# vtp password !ssalc
+DLS1(config)# vtp mode server
+DLS1(config)# exit
+DLS1# vtp primary vlan    !!! Tento príkaz musíš potvrdiť (stlačiť Enter)
+
+ALS1(config)# vtp version 3
+ALS1(config)# vtp domain SWITCHSBA
+ALS1(config)# vtp password !ssalc
+ALS1(config)# vtp mode client
+
+
+ALS2(config)# vtp version 3
+ALS2(config)# vtp domain SWITCHSBA
+ALS2(config)# vtp password !ssalc
+ALS2(config)# vtp mode client
+
+
+DLS2(config)# vtp version 2                !!!TATO ČAST JE VRAJ Z BODU G)!!!!
+DLS2(config)# vtp mode transparent
+DLS2(config)# vtp domain SWITCHSBA
+DLS2(config)# vtp password !ssalc
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+
+E, F, G, H) VLAN Databáza
+
+DLS1 rozposiela cez VTP, DLS2 (Transparent) potrebuje všetko ručne.
+
+----------------------
+DLS1 SWITCH:
+
+vlan 800
+  name NATIVE
+vlan 12
+  name EXECUTIVES
+vlan 234
+  name GUEST
+vlan 1111
+  name VIDEONET
+vlan 434
+  name PARKING
+  state suspend       ! Bod F
+vlan 123
+  name CUBES
+vlan 1010
+  name VOICE
+vlan 3456
+  name MANAGEMENT
+exit
+----------------------
+DLS2 SWITCH: (Transparent) – Skopíruj DLS1 + pridaj lokálnu VLAN: 
+
+! (Zopakuj všetky VLANy z DLS1 ručne...)
+vlan 567
+  name ACCOUNTING     ! Bod H - Len na DLS2
+exit
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+
+I + J) Spanning Tree Protocol (STP) – Root Bridge
+Určujeme, kto je hlavný prepínač pre ktorú skupinu VLAN.
+
+----------------------
+DLS1 Configuration:
+! Hlavný Root pre tieto VLANy
+
+spanning-tree vlan 1,12,434,800,1010,1111,3456 root primary
+
+! Záložný Root pre zvyšok
+
+spanning-tree vlan 123,234 root secondary
+
+----------------------
+DLS2 Configuration:
+! Hlavný Root pre tieto VLANy
+spanning-tree vlan 123,234 root primary
+
+! Záložný Root pre zvyšok
+spanning-tree vlan 1,12,434,800,1010,1111,3456 root secondary
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+K) Orezanie Trunkov (Allowed VLANs)
+
+DLS1 Switch (Má kanály Po1 a Po4)
+
+interface port-channel 1
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+
+interface port-channel 4
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+----------------------
+DLS2 Switch (Má kanály Po2 a Po3)
+
+interface port-channel 2
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+
+interface port-channel 3
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+----------------------
+ALS1 Switch (Má kanály Po1 a Po3)
+
+interface port-channel 1
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+
+interface port-channel 3
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+----------------------
+ALS2 Switch (Má kanály Po2 a Po4)
+
+interface port-channel 2
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+
+interface port-channel 4
+  switchport trunk allowed vlan 12,123,234,800,1010,1111,3456
+exit
+
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+
+L + M) Access porty a Parking Lot (Vypnutie nepoužitých)
+
+DLS1: Konfigurácia Access portov a Parking Lot
+
+interface fa0/6
+  description Access port pre MANAGEMENT (VLAN 3456)
+  switchport mode access
+  switchport access vlan 3456
+  no shutdown
+exit
+
+interface fa0/15
+  description Access port pre VIDEONET (VLAN 1111)
+  switchport mode access
+  switchport access vlan 1111
+  no shutdown
+exit
+
+! Bod M: Priradenie nepoužitých portov do VLAN 434 a ich vypnutie
+interface range fa0/1-5, fa0/13-14, fa0/16-24
+  switchport mode access
+  switchport access vlan 434
+  shutdown
+exit
+----------------------
+DLS2: Konfigurácia Access portov a Parking Lot
+
+interface fa0/6
+  description Access port pre EXECUTIVES + VOICE
+  switchport mode access
+  switchport access vlan 12
+  switchport voice vlan 1010
+  no shutdown
+exit
+
+interface fa0/15
+  description Access port pre VIDEONET (VLAN 1111)
+  switchport mode access
+  switchport access vlan 1111
+  no shutdown
+exit
+
+interface range fa0/16-18
+  description Access porty pre ACCOUNTING (VLAN 567)
+  switchport mode access
+  switchport access vlan 567
+  no shutdown
+exit
+
+! Bod M: Parking Lot
+interface range fa0/1-5, fa0/13-14, fa0/19-24
+  switchport mode access
+  switchport access vlan 434
+  shutdown
+exit
+----------------------
+ALS1: Konfigurácia Access portov a Parking Lot
+
+interface fa0/6
+  description Access port pre CUBES + VOICE
+  switchport mode access
+  switchport access vlan 123
+  switchport voice vlan 1010
+  no shutdown
+exit
+
+interface fa0/15
+  description Access port pre VIDEONET (VLAN 1111)
+  switchport mode access
+  switchport access vlan 1111
+  no shutdown
+exit
+
+! Bod M: Parking Lot
+! Porty 11-12 na ALS switchoch nie sú použité pre EtherChannel
+interface range fa0/1-5, fa0/11-14, fa0/16-24
+  switchport mode access
+  switchport access vlan 434
+  shutdown
+exit
+----------------------
+ALS2: Konfigurácia Access portov a Parking Lot
+
+interface fa0/6
+  description Access port pre GUEST (VLAN 234)
+  switchport mode access
+  switchport access vlan 234
+  no shutdown
+exit
+
+interface fa0/15
+  description Access port pre VIDEONET (VLAN 1111)
+  switchport mode access
+  switchport access vlan 1111
+  no shutdown
+exit
+
+! Bod M: Parking Lot
+interface range fa0/1-5, fa0/11-14, fa0/16-24
+  switchport mode access
+  switchport access vlan 434
+  shutdown
+exit
+
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+N+O) oba body spolu 
+
+
+DLS1: Konfigurácia SVI a Loopback rozhrania
+Tu používame IP adresu končiacu na .252 pre všetky VLANy podľa tabuľky.
+
+conf t
+
+! --- Bod O: Loopback rozhranie ---
+interface loopback 0
+  description Identifikacia switchu
+  ip address 1.1.1.1 255.255.255.255
+exit
+
+! --- Bod N: Inter-VLAN Routing (SVI) ---
+ip routing    ! AKTIVUJE SMEROVANIE (Bez tohto príkazu pingy medzi VLAN nepôjdu)
+
+interface vlan 12
+  description EXECUTIVES
+  ip address 10.0.12.252 255.255.255.0
+exit
+
+interface vlan 123
+  description CUBES
+  ip address 10.0.123.252 255.255.255.0
+exit
+
+interface vlan 234
+  description GUEST
+  ip address 10.0.234.252 255.255.255.0
+exit
+
+interface vlan 1010
+  description VOICE
+  ip address 10.10.10.252 255.255.255.0
+exit
+
+interface vlan 1111
+  description VIDEONET
+  ip address 10.11.11.252 255.255.255.0
+exit
+
+interface vlan 3456
+  description MANAGEMENT
+  ip address 10.34.56.252 255.255.255.0
+exit
+----------------------
+DLS2: Konfigurácia SVI a Loopback rozhrania
+Tu používame IP adresu končiacu na .253 pre všetky VLANy.
+
+Bash
+conf t
+
+! --- Bod O: Loopback rozhranie ---
+interface loopback 0
+  description Identifikacia switchu
+  ip address 1.1.1.1 255.255.255.255
+exit
+
+! --- Bod N: Inter-VLAN Routing (SVI) ---
+ip routing
+
+interface vlan 12
+  description EXECUTIVES
+  ip address 10.0.12.253 255.255.255.0
+exit
+
+interface vlan 123
+  description CUBES
+  ip address 10.0.123.253 255.255.255.0
+exit
+
+interface vlan 234
+  description GUEST
+  ip address 10.0.234.253 255.255.255.0
+exit
+
+interface vlan 1010
+  description VOICE
+  ip address 10.10.10.253 255.255.255.0
+exit
+
+interface vlan 1111
+  description VIDEONET
+  ip address 10.11.11.253 255.255.255.0
+exit
+
+interface vlan 3456
+  description MANAGEMENT
+  ip address 10.34.56.253 255.255.255.0
+exit
+
+! POZOR: Pre VLAN 567 (Accounting) SVI NEVYTVÁRAŠ (podľa zadania nemá routing).
+
+--------------------------------------------------------------------------------------------------------------------------------------------
+P)
+
+Konfigurácia pre DLS1
+DLS1 je primárny pre prvú skupinu (priority 110) a záložný pre druhú (priority 100).
+
+
+conf t
+
+! --- Skupina 1 (VLAN 12, 1010, 1111, 3456) ---
+! Príklad pre VLAN 12 (zopakuj pre ostatné z tejto skupiny)
+interface vlan 12
+  standby version 2
+  standby 1 ip 10.0.12.254
+  standby 1 priority 110      ! Vyššia priorita = Active
+  standby 1 preempt
+  standby 1 track loopback 0  ! Sledovanie Loopbacku
+exit
+
+! --- Skupina 2 (VLAN 123, 234) ---
+! Tu je DLS1 len záložný (Standby)
+interface vlan 123
+  standby version 2
+  standby 2 ip 10.0.123.254
+  standby 2 preempt           ! Prioritu necháme 100 (default)
+exit
+----------------------
+Konfigurácia pre DLS2
+DLS2 je záložný pre prvú skupinu a primárny pre druhú (priority 110).
+
+
+conf t
+
+! --- Skupina 1 (VLAN 12, 1010, 1111, 3456) ---
+! Tu je DLS2 záložný
+interface vlan 12
+  standby version 2
+  standby 1 ip 10.0.12.254
+  standby 1 preempt
+exit
+
+! --- Skupina 2 (VLAN 123, 234) ---
+! Tu je DLS2 šéfom (Active)
+interface vlan 123
+  standby version 2
+  standby 2 ip 10.0.123.254
+  standby 2 priority 110      ! Tu nastavujeme 110
+  standby 2 preempt
+  standby 2 track loopback 0
+exit
+--------------------------------------------------------------------------------------------------------------------------------------------
+Q + R) NTP (Synchronizácia času)
+Zadanie: DLS1 je Master, ostatní sú klienti a synchronizujú sa cez Management sieť (VLAN 3456).
+
+DLS1 (NTP Master):
+
+conf t
+  ntp master 3
+  ! Nastav aktuálny čas manuálne, aby mal Master čo šíriť
+  clock set 13:00:00 17 April 2026
+exit
+
+DLS2, ALS1, ALS2 (NTP Klienti):
+
+conf t
+  ! IP adresa DLS1 v management sieti
+  ntp server 10.34.56.252
+exit
+--------------------------------------------------------------------------------------------------------------------------------------------
+
+T) AAA Authentication (Radius)
+Zadanie: Prihlasovanie na VTY (Telnet/SSH) cez Radius server na Host C (10.34.56.50).
+
+NA VŠETKÝCH ŠTYROCH SWITCHOCH (DLS1, DLS2, ALS1, ALS2):
+
+conf t
+  aaa new-model
+  radius-server host 10.34.56.50 key WinRadius
+  
+  ! Definícia lokálneho záložného účtu
+  username lastditch password 321ocsic
+  
+  ! Nastavenie overovania pre prihlásenie (najprv radius, potom local)
+  aaa authentication login default group radius local
+  
+  ! Aplikácia na linky
+  line vty 0 4
+    login authentication default
+exit
+--------------------------------------------------------------------------------------------------------------------------------------------
+U) SNMP v3
+Zadanie: Nastaviť SNMP v3 s autentifikáciou (SHA) a šifrovaním (AES 128).
+
+NA VŠETKÝCH ŠTYROCH SWITCHOCH:
+
+conf t
+  snmp-server group switch-sba v3 priv
+  snmp-server user sbastudent switch-sba v3 auth sha cisco123 priv aes 128 cisco123
+  snmp-server community switch-sba RO
+exit
+--------------------------------------------------------------------------------------------------------------------------------------------
+V) DHCP Server (Len na DLS1)
+Zadanie: DLS1 prideľuje adresy pre VLAN 12, 123 a 234. Vylúčiť .251 až .254.
+
+DLS1 SWITCH:
+
+conf t
+  ! Vylúčenie adries (rezervované pre SVI a HSRP)
+  ip dhcp excluded-address 10.0.12.251 10.0.12.254
+  ip dhcp excluded-address 10.0.123.251 10.0.123.254
+  ip dhcp excluded-address 10.0.234.251 10.0.234.254
+
+  ! Pool pre VLAN 12 (Executives)
+  ip dhcp pool VLAN12_POOL
+    network 10.0.12.0 255.255.255.0
+    default-router 10.0.12.254    ! Virtuálna IP z HSRP
+    dns-server 1.1.1.1
+  exit
+
+  ! Pool pre VLAN 123 (Cubes)
+  ip dhcp pool VLAN123_POOL
+    network 10.0.123.0 255.255.255.0
+    default-router 10.0.123.254
+    dns-server 1.1.1.1
+  exit
+
+  ! Pool pre VLAN 234 (Guest)
+  ip dhcp pool VLAN234_POOL
+    network 10.0.234.0 255.255.255.0
+    default-router 10.0.234.254
+    dns-server 1.1.1.1
+  exit
+
+
+BOD S, W neviem tam asi netreba už nič i guess.
